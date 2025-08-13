@@ -1,0 +1,52 @@
+# Python
+backend/venv/
+backend/__pycache__/
+backend/*.pyc
+backend/*.pyo
+backend/*.pyd
+backend/.Python
+backend/app.db
+backend/.env
+backend/*.log
+
+# Node.js / React
+frontend/node_modules/
+frontend/build/
+frontend/.env.local
+frontend/.env.development.local
+frontend/.env.test.local
+frontend/.env.production.local
+
+# Data files - NEVER commit these
+uploads/
+temp/
+processed/
+validated/
+*.csv
+*.xlsx
+*.parquet
+**/*.csv
+**/*.xlsx
+**/*.parquet
+
+# Secrets and API keys
+.env
+**/.env
+**/.env.local
+**/secrets.*
+**/*secret*
+**/*key*
+**/*token*
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*.swo
+
+# Logs and databases
+*.log
+*.db
+*.sqlite
+*.sqlite3

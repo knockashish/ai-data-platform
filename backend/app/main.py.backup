@@ -1,0 +1,279 @@
+from fastapi import FastAPI, File, UploadFile, HTTPException, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+import pandas as pd
+import numpy as np
+import os
+import uuid
+import aiofiles
+import chardet
+import json
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+from pydantic import BaseModel
+import asyncio
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Import our custom modules
+from app.services.file_service import FileService
+from app.services.ai_service import AIService
+from app.models.schemas import (
+    FileMetadata, TableSchema, ColumnSchema, HeaderConfig, 
+    UserSchema, TypeInference, DataType
+)
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="AI Data Platform",
+    description="AI-powered data ingestion and transformation platform",
+    version="1.0.0"
+)
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # React frontend URL
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Initialize services
+file_service = FileService()
+ai_service = AIService()
+
+# Store for file sessions (in production, use Redis or database)
+file_sessions = {}
+
+@app.get("/")
+async def root():
+    return {"message": "AI Data Platform API", "status": "running"}
+
+@app.post("/api/upload-csv")
+async def upload_csv(file: UploadFile = File(...)):
+    """
+    Upload and initially process a CSV file
+    """
+    try:
+        # Validate file
+        if not file.filename.lower().endswith('.csv'):
+            raise HTTPException(status_code=400, detail="Only CSV files are allowed")
+        
+        # Check file size
+        max_size = int(os.getenv("MAX_FILE_SIZE", 104857600))  # 100MB default
+        file_content = await file.read()
+        if len(file_content) > max_size:
+            raise HTTPException(status_code=400, detail=f"File too large. Max size: {max_size/1024/1024:.1f}MB")
+        
+        # Generate file ID and metadata
+        file_id = str(uuid.uuid4())
+        file_metadata = FileMetadata(
+            id=file_id,
+            original_name=file.filename,
+            size=len(file_content),
+            mime_type=file.content_type,
+            upload_timestamp=datetime.now(),
+            temp_path=f"../temp/{file_id}.csv",
+            status="uploaded"
+        )
+        
+        # Save file temporarily
+        temp_path = file_metadata.temp_path
+        os.makedirs(os.path.dirname(temp_path), exist_ok=True)
+        
+        async with aiofiles.open(temp_path, 'wb') as f:
+            await f.write(file_content)
+        
+        # Detect encoding
+        encoding = chardet.detect(file_content)['encoding'] or 'utf-8'
+        
+        # Initial file analysis
+        preview_data = await file_service.analyze_csv_preview(temp_path, encoding)
+        
+        # AI-powered header detection
+        header_analysis = await ai_service.detect_headers(preview_data['preview_rows'])
+        
+        # Store session data
+        file_sessions[file_id] = {
+            'metadata': file_metadata,
+            'encoding': encoding,
+            'delimiter': preview_data['delimiter'],
+            'preview_data': preview_data,
+            'header_analysis': header_analysis
+        }
+        
+        return {
+            "file_id": file_id,
+            "filename": file.filename,
+            "size": len(file_content),
+            "preview": preview_data['preview_rows'][:10],  # First 10 rows
+            "detected_header": header_analysis['has_headers'],
+            "header_confidence": header_analysis['confidence'],
+            "encoding": encoding,
+            "delimiter": preview_data['delimiter']
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"File upload failed: {str(e)}")
+
+@app.post("/api/confirm-headers/{file_id}")
+async def confirm_headers(file_id: str, header_config: HeaderConfig):
+    """
+    Confirm header configuration and perform type inference
+    """
+    try:
+        if file_id not in file_sessions:
+            raise HTTPException(status_code=404, detail="File session not found")
+        
+        session = file_sessions[file_id]
+        
+        # Extract column names based on header configuration
+        column_names = await file_service.extract_column_names(
+            session['metadata'].temp_path,
+            session['encoding'],
+            session['delimiter'],
+            header_config
+        )
+        
+        # Load data sample for type inference
+        df_sample = await file_service.load_data_sample(
+            session['metadata'].temp_path,
+            session['encoding'],
+            session['delimiter'],
+            header_config,
+            sample_size=1000
+        )
+        
+        # Perform AI-powered type inference
+        type_inferences = await ai_service.infer_data_types(column_names, df_sample)
+        
+        # Create table schema
+        columns = []
+        for col_name, inference in type_inferences.items():
+            column_schema = ColumnSchema(
+                name=col_name,
+                data_type=inference['data_type'],
+                confidence_score=inference['confidence'],
+                sample_values=df_sample[col_name].dropna().head(5).tolist(),
+                nullable=df_sample[col_name].isnull().any(),
+                unique=df_sample[col_name].nunique() == len(df_sample[col_name])
+            )
+            columns.append(column_schema)
+        
+        table_schema = TableSchema(
+            columns=columns,
+            row_count=len(df_sample),
+            has_header=header_config.has_headers,
+            encoding=session['encoding'],
+            delimiter=session['delimiter']
+        )
+        
+        # Update session
+        session['table_schema'] = table_schema
+        session['header_config'] = header_config
+        
+        return {
+            "schema": table_schema.dict(),
+            "column_count": len(columns),
+            "row_count": table_schema.row_count
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Header confirmation failed: {str(e)}")
+
+@app.post("/api/finalize-schema/{file_id}")
+async def finalize_schema(file_id: str, user_schema: UserSchema):
+    """
+    Finalize the schema with user modifications
+    """
+    try:
+        if file_id not in file_sessions:
+            raise HTTPException(status_code=404, detail="File session not found")
+        
+        session = file_sessions[file_id]
+        
+        # Validate user schema
+        validated_schema = await file_service.validate_user_schema(
+            session['metadata'].temp_path,
+            session['encoding'],
+            session['delimiter'],
+            session['header_config'],
+            user_schema
+        )
+        
+        # Store final schema
+        session['final_schema'] = validated_schema
+        session['metadata'].status = "schema_confirmed"
+        
+        return {
+            "status": "success",
+            "message": "Schema confirmed successfully",
+            "schema": validated_schema.dict(),
+            "next_step": "data_profiling"
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Schema finalization failed: {str(e)}")
+
+@app.get("/api/file-status/{file_id}")
+async def get_file_status(file_id: str):
+    """
+    Get current status of a file processing session
+    """
+    if file_id not in file_sessions:
+        raise HTTPException(status_code=404, detail="File session not found")
+    
+    session = file_sessions[file_id]
+    return {
+        "file_id": file_id,
+        "status": session['metadata'].status,
+        "filename": session['metadata'].original_name,
+        "upload_time": session['metadata'].upload_timestamp,
+        "has_schema": 'final_schema' in session
+    }
+
+@app.delete("/api/cleanup/{file_id}")
+async def cleanup_file(file_id: str):
+    """
+    Clean up temporary files and session data
+    """
+    try:
+        if file_id in file_sessions:
+            session = file_sessions[file_id]
+            temp_path = session['metadata'].temp_path
+            
+            # Delete temporary file
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            
+            # Remove from sessions
+            del file_sessions[file_id]
+        
+        return {"status": "success", "message": "Cleanup completed"}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Cleanup failed: {str(e)}")
+
+@app.get("/api/health")
+async def health_check():
+    """
+    Health check endpoint
+    """
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "active_sessions": len(file_sessions),
+        "ai_service_available": await ai_service.test_connection()
+    }
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(
+        app, 
+        host=os.getenv("HOST", "localhost"), 
+        port=int(os.getenv("PORT", 8000)),
+        reload=True
+    )

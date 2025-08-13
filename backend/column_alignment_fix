@@ -1,0 +1,124 @@
+# Debug script to identify and fix column alignment issues
+# This can be run to diagnose the NPI1 column issue
+
+import pandas as pd
+import csv
+
+def debug_csv_structure(file_path: str):
+    """
+    Debug CSV structure to identify column alignment issues
+    """
+    print("🔍 DEBUGGING CSV STRUCTURE")
+    print("=" * 50)
+    
+    # Read raw lines
+    with open(file_path, 'r', encoding='utf-8') as f:
+        lines = f.readlines()[:5]  # First 5 lines
+    
+    print("📄 Raw file lines:")
+    for i, line in enumerate(lines):
+        print(f"Line {i}: {line.strip()[:100]}...")
+    
+    print("\n" + "=" * 50)
+    
+    # Parse with CSV reader
+    with open(file_path, 'r', encoding='utf-8') as f:
+        csv_reader = csv.reader(f)
+        rows = []
+        for i, row in enumerate(csv_reader):
+            if i < 5:
+                rows.append(row)
+            else:
+                break
+    
+    print("📊 Parsed CSV rows:")
+    for i, row in enumerate(rows):
+        print(f"Row {i}: {len(row)} columns")
+        if i == 0:  # Header row
+            print(f"  Headers: {row[:10]}")  # First 10 headers
+        else:
+            print(f"  Data: {row[:10]}")  # First 10 data values
+    
+    # Find NPI columns
+    if rows:
+        headers = rows[0]
+        npi_indices = []
+        for i, header in enumerate(headers):
+            if 'npi' in header.lower():
+                npi_indices.append((i, header))
+        
+        print(f"\n🎯 NPI-related columns found:")
+        for idx, header in npi_indices:
+            print(f"  Index {idx}: {header}")
+            
+        print(f"\n📋 Sample data for NPI columns:")
+        for i, row in enumerate(rows[1:4], 1):  # First 3 data rows
+            print(f"Row {i}:")
+            for idx, header in npi_indices:
+                if idx < len(row):
+                    print(f"  {header}: '{row[idx]}'")
+                else:
+                    print(f"  {header}: [MISSING - COLUMN MISMATCH]")
+    
+    print("\n" + "=" * 50)
+    
+    # Load with pandas and check alignment
+    try:
+        df = pd.read_csv(file_path, encoding='utf-8')
+        print(f"📊 Pandas DataFrame:")
+        print(f"  Shape: {df.shape}")
+        print(f"  Columns: {list(df.columns)[:10]}...")
+        
+        # Check NPI1 specifically
+        if 'NPI1' in df.columns:
+            print(f"\n🎯 NPI1 Column Analysis:")
+            npi1_values = df['NPI1'].dropna().head(5).tolist()
+            print(f"  Sample values: {npi1_values}")
+        
+        if 'Supervising_Physician_NPI' in df.columns:
+            print(f"\n🎯 Supervising_Physician_NPI Column Analysis:")
+            sup_npi_values = df['Supervising_Physician_NPI'].dropna().head(5).tolist()
+            print(f"  Sample values: {sup_npi_values}")
+            
+    except Exception as e:
+        print(f"❌ Error loading with pandas: {e}")
+
+def fix_column_alignment_in_profiling():
+    """
+    Show how the fix works in the profiling service
+    """
+    print("\n🔧 COLUMN ALIGNMENT FIX")
+    print("=" * 50)
+    
+    print("""
+The fix implemented in DataProfilingService includes:
+
+1. _verify_column_alignment() method that:
+   - Compares DataFrame columns with schema columns
+   - Ensures exact column count match
+   - Renames DataFrame columns to match schema names
+   - Handles missing or extra columns
+
+2. Enhanced logging to track:
+   - Column count mismatches
+   - Column name alignment
+   - Data loading process
+
+3. Proper data type handling:
+   - Maps 'whole_number' type correctly
+   - Handles nullable integers (Int64)
+   - Maintains data integrity during loading
+
+Key fixes:
+✅ Column alignment verification
+✅ Schema-DataFrame synchronization  
+✅ 'whole_number' data type support
+✅ Enhanced phone number detection
+✅ Better error handling and logging
+""")
+
+if __name__ == "__main__":
+    # Example usage
+    file_path = "FL_Mental health_sample.csv"
+    debug_csv_structure(file_path)
+    fix_column_alignment_in_profiling()
